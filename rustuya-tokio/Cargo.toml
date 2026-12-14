@@ -37,7 +37,7 @@ log = "0.4"
 zeroize = "1"
 # Enumerate local interfaces: the fallback for picking discovery probe sources
 # when the default-route trick finds nothing (an isolated LAN with no gateway).
-if-addrs = "0.15"
+if-addrs = "0.16"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util"] }
