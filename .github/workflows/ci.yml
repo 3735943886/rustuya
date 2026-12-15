@@ -21,7 +21,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy, rustfmt
-          targets: riscv32imc-unknown-none-elf, thumbv7em-none-eabi
+          targets: riscv32imc-unknown-none-elf, thumbv7em-none-eabi, wasm32-unknown-unknown
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Lint with Clippy
@@ -32,6 +32,10 @@ jobs:
         run: |
           cargo build -p rustuya-core --no-default-features --target riscv32imc-unknown-none-elf
           cargo build -p rustuya-core --no-default-features --target thumbv7em-none-eabi
+      - name: wasm gate (rustuya-core)
+        # The sans-I/O core must also build for wasm32: catches a dependency
+        # quietly pulling in an OS entropy/time source (e.g. getrandom).
+        run: cargo build -p rustuya-core --no-default-features --target wasm32-unknown-unknown
       - name: Install the tuyamock device emulator
         # Independent, tinytuya-validated emulator; drives the real wire path
         # (framing, crypto, the v3.4/v3.5 handshake, discovery, fault injection).
