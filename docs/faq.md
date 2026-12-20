@@ -28,6 +28,12 @@ traffic is allowed, and the correct interface is selected. On multi-interface
 hosts, configure the discovery builder's `local_ips`. Discovery does not obtain
 local keys; supply your device's key when building a connection.
 
+## Why is my device not connecting?
+
+Read `watch_failure()` (0.4.7+). It reports whether the device was never located,
+refused the dial, was unreachable, timed out, or dropped an established link.
+A wrong key or version is reported by `watch_error()`.
+
 ## Why does connection authentication fail?
 
 Check the local key and protocol version. Inspect `watch_error()` or the error
@@ -36,8 +42,10 @@ Addressless `discover()` uses the version reported by the device.
 
 ## Does `Version::Auto` try every version?
 
-No. Without a discovery-resolved version it uses a 3.3 wire profile. Set the
-known protocol version or use `discover()`; Auto is not a handshake brute-force scan.
+No. Auto adopts the version the device announces and is not a handshake brute-force
+scan. Since 0.4.6 it requires linked discovery (`discover()` or `rediscover()`) and
+waits for an announced version before dialing; without discovery, `connect()` returns
+a configuration error. If you set no version at all, the builder uses 3.3.
 
 ## Does `close()` deliver commands that were just queued?
 

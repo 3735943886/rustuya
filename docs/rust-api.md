@@ -5,7 +5,7 @@ title: Rust API guide for 0.4
 # Rust API guide for 0.4
 
 Import from `rustuya::tokio`. For signatures and all builder options, use the
-[0.4.2 API reference](https://docs.rs/rustuya-tokio/0.4.2/rustuya_tokio/).
+[API reference](https://docs.rs/rustuya-tokio/latest/rustuya_tokio/).
 
 ## Device commands
 
@@ -33,12 +33,23 @@ queued command; queued success does not promise delivery or acknowledgement.
 | `is_connected()` | Current connection state |
 | `wait_connected(duration).await` | Wait for connection, authentication failure or timeout |
 | `watch_connected()` | Last-value connection state with change notifications |
-| `watch_error()` | Last authentication failure; cleared on a healthy connection |
+| `watch_connection_state()` | `ConnectionState`: `Pending`, `Connected` or `Disconnected`; separates startup from a failed first attempt (0.4.5+) |
+| `watch_failure()` | Why the link is down, as a `LinkFailure`; `None` once connected (0.4.7+) |
+| `watch_error()` | Last authentication failure; cleared once a connection proves the key |
 
 The listener is a bounded broadcast stream. On `Lagged`, decide whether to query
 fresh state or accept the gap. A watch channel retains only the latest value;
 rapid transitions may coalesce. `watch_status()` retains its frame across a
 disconnect, so check connection state when judging freshness.
+
+`LinkFailure` distinguishes a device that was never located, a failed or timed-out
+dial, a handshake timeout, and an established link that went silent, was closed or
+hit a protocol error. `as_str()` returns a stable name for logs and metrics.
+Retries that fail the same way do not notify again.
+
+On 3.1–3.3 a connection is only a TCP connect and proves nothing about the key,
+so `watch_error()` keeps the failure until a response decodes. On 3.4/3.5 a
+completed handshake clears it.
 
 ## Fleets
 

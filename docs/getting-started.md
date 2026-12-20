@@ -4,7 +4,7 @@ title: Getting started with 0.4
 
 # Getting started with 0.4
 
-Use Rust 1.88+ and a Tokio runtime. You need the device ID, its 16-byte local key,
+Use Rust 1.89+ and a Tokio runtime. You need the device ID, its 16-byte local key,
 and either an IP address and protocol version or access to LAN discovery.
 Rustuya does not obtain local keys from the cloud.
 

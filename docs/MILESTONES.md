@@ -43,7 +43,7 @@ Rust API. Design-decision detail lives in [`DESIGN.md`](DESIGN.md) (IDs S/P/Q/R)
    locks (single-owner, driven by the driver).
 2. **`now: Instant` and `rng: &mut impl RngCore` are injected.** The core never
    reads the clock or the OS RNG itself.
-3. **Addresses use `core::net`** (stable 1.77; MSRV 1.88) — no `std::net` leak.
+3. **Addresses use `core::net`** (stable 1.77; MSRV 1.89) — no `std::net` leak.
 4. **Core owns policy, driver owns I/O.** "Which bytes/port/timer-duration,
    whether to reconnect" is the core; "open the socket, write, sleep" is the
    driver.

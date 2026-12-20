@@ -24,7 +24,8 @@ is not enough for a 3.4/3.5 connection: session negotiation must finish first.
 
 `ConnectLimiter` permits cover establishment only. Disabling handshake timeouts
 while sharing a limiter can leave permits held by peers that never answer.
-Applications can observe authentication errors through `watch_error()`.
+Applications can observe authentication errors through `watch_error()` and other
+link failures through `watch_failure()`.
 
 ## Frames and current state
 
@@ -48,7 +49,7 @@ cargo build --locked -p rustuya-core --no-default-features --target riscv32imc-u
 cargo build --locked -p rustuya-core --no-default-features --target thumbv7em-none-eabi
 ```
 
-CI uses tuyamock 0.0.6 as an independent wire oracle and checks Rust 1.88,
+CI uses tuyamock 0.0.6 as an independent wire oracle and checks Rust 1.89,
 formatting, Clippy, rustdoc and packaged crates. The emulator tests skip when
 tuyamock is unavailable locally. Bare-metal builds require the corresponding
 Rust targets installed through `rustup target add`.

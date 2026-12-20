@@ -33,8 +33,43 @@ async fn main() -> rustuya::tokio::Result<()> {
 ```
 
 `discover()` resolves the IP and reported protocol version, then links discovery
-for reconnect wakes and later IP changes. With a known IP, use
-`Device::builder(id, key).address(ip).rediscover(&discovery).connect()`.
+for reconnect wakes and later IP changes. It fails if the device is not found in time.
+
+## Connect before the device is found
+
+Since 0.4.5, `rediscover(&discovery).connect()` works without an address. It
+returns immediately and resolves the device in the background, so a fleet can
+register devices that are currently offline:
+
+```rust,no_run
+use rustuya::tokio::{Device, Discovery, Version};
+
+#[tokio::main]
+async fn main() -> rustuya::tokio::Result<()> {
+    let discovery = Discovery::new()?;
+    let dev = Device::builder("device_id_22chars0000", "0123456789abcdef")
+        .version(Version::Auto)
+        .rediscover(&discovery)
+        .connect()?;
+    let mut state = dev.watch_connection_state();
+    println!("{:?}", *state.borrow_and_update());
+    Ok(())
+}
+```
+
+Misses retry with the normal reconnect backoff, and a later announcement wakes
+the device. Unresolved devices do not hold a `ConnectLimiter` permit.
+
+| Address | Version | Behavior with `rediscover` |
+| --- | --- | --- |
+| unset | `Version::Auto` | Waits for both to be announced |
+| unset | explicit | Waits for an address; keeps your version |
+| set | `Version::Auto` | Waits for an announced version before dialing (0.4.6+) |
+| set | explicit | Dials immediately; discovery supplies wakes and IP changes |
+
+The builder defaults to version 3.3, so set `Version::Auto` to adopt the announced
+version. Without linked discovery, `connect()` returns a configuration error if the
+address is unset or the version is `Version::Auto`.
 
 ## Discovery APIs
 
@@ -42,6 +77,7 @@ for reconnect wakes and later IP changes. With a known IP, use
 | --- | --- |
 | `scan(window).await` | Trigger an active probe round and collect devices during the window |
 | `find(id, timeout).await` | Resolve a device, using cached information if present |
+| `get(id)` | Read one device's cached announcement without probing (0.4.5+) |
 | `known()` | Snapshot of devices retained in the driver's cache |
 | `last_seen(id)` | Age of the most recent announcement |
 | `discovered()` | Subscribe to discovery events |

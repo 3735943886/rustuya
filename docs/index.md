@@ -8,7 +8,8 @@ Control and discover Tuya devices on your local network in pure Rust.
 Rustuya provides raw data points (DPS), managed connections and fleet discovery,
 with a `no_std + alloc` protocol core and a Tokio driver.
 
-**Current stable version: 0.4.4. Requires Rust 1.89 or later.**
+**Current stable series: 0.4** ([latest release on crates.io](https://crates.io/crates/rustuya)).
+**Requires Rust 1.89 or later.**
 
 ```toml
 [dependencies]
@@ -43,8 +44,8 @@ See [Migrating from 0.3](MIGRATING-0.4.md) for the API mapping.
 
 ## API reference and source
 
-- [rustuya 0.4.4 API](https://docs.rs/rustuya/0.4.4/rustuya/) — facade with the `tokio` feature.
-- [rustuya-tokio 0.4.4 API](https://docs.rs/rustuya-tokio/0.4.4/rustuya_tokio/) — the Tokio driver.
-- [rustuya-core 0.4.4 API](https://docs.rs/rustuya-core/0.4.4/rustuya_core/) — the sans-I/O core.
-- [Release notes](https://github.com/3735943886/rustuya/releases/tag/v0.4.4).
+- [rustuya API](https://docs.rs/rustuya/latest/rustuya/) — facade with the `tokio` feature.
+- [rustuya-tokio API](https://docs.rs/rustuya-tokio/latest/rustuya_tokio/) — the Tokio driver.
+- [rustuya-core API](https://docs.rs/rustuya-core/latest/rustuya_core/) — the sans-I/O core.
+- [Release notes](https://github.com/3735943886/rustuya/releases).
 - [Source on master](https://github.com/3735943886/rustuya), [0.3 source archive](https://github.com/3735943886/rustuya/tree/0.3-stable).
