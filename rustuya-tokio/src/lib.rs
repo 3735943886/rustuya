@@ -12,7 +12,7 @@
 //! # async fn ex() -> rustuya_tokio::Result<()> {
 //! use rustuya_tokio::{Device, Event, Version};
 //!
-//! let dev = Device::builder("device_id_22chars0000", "0123456789abcdef")
+//! let dev = Device::builder("YOUR_DEVICE_ID", "YOUR_LOCAL_KEY")
 //!     .address("192.168.1.50")
 //!     .version(Version::V3_4)
 //!     .connect()?;
@@ -202,7 +202,7 @@ fn join_host_port(host: &str, port: u16) -> String {
 /// use rustuya_tokio::{ConnectLimiter, Device};
 ///
 /// let limiter = ConnectLimiter::new(128);
-/// for (id, key, ip) in [("device_id_22chars0000", "0123456789abcdef", "192.168.1.50")] {
+/// for (id, key, ip) in [("YOUR_DEVICE_ID", "YOUR_LOCAL_KEY", "192.168.1.50")] {
 ///     Device::builder(id, key)
 ///         .address(ip)
 ///         .connect_limiter(&limiter)
@@ -634,7 +634,7 @@ impl Device {
     /// ```no_run
     /// # async fn ex() -> rustuya_tokio::Result<()> {
     /// use rustuya_tokio::{Device, Version};
-    /// let dev = Device::builder("device_id_22chars0000", "0123456789abcdef")
+    /// let dev = Device::builder("YOUR_DEVICE_ID", "YOUR_LOCAL_KEY")
     ///     .address("192.168.1.50")
     ///     .version(Version::V3_4)
     ///     .connect()?;

@@ -30,7 +30,7 @@ use rustuya::tokio::{Device, Event, Version};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let dev = Device::builder("device_id_22chars0000", "0123456789abcdef")
+    let dev = Device::builder("YOUR_DEVICE_ID", "YOUR_LOCAL_KEY")
         .address("192.168.1.50")
         .version(Version::V3_4)
         .connect()?;

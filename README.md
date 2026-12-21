@@ -14,9 +14,9 @@ runtimes.
 
 rustuya is built to drive **many devices at once with minimal overhead**, staying
 low-level and close to the wire: raw data points (DPS) over the LAN protocol, with
-no per-device-type modelling and no cloud. If you want higher-level, per-device
+no per-device-type modelling and no cloud. For higher-level, per-device
 abstractions (`OutletDevice`, `CoverDevice`, `BulbDevice`, …) or the Tuya Cloud
-API, use [tinytuya](https://github.com/jasonacox/tinytuya) — rustuya deliberately
+API, see [tinytuya](https://github.com/jasonacox/tinytuya) — rustuya deliberately
 stops at the local protocol layer those build on.
 
 > **Status.** 0.4 is the stable pure-Rust sans-I/O release (Rust 1.89+).
@@ -34,9 +34,9 @@ stops at the local protocol layer those build on.
 
 | crate | what it is |
 |-------|------------|
-| [`rustuya`](rustuya) | facade — re-exports a driver crate behind a feature flag (`rustuya::tokio::*` today). The discoverable entry point; depend on this unless you specifically want to avoid the extra indirection. |
+| [`rustuya`](rustuya) | facade — re-exports a driver crate behind a feature flag (`rustuya::tokio::*` today). The discoverable entry point; the default dependency unless the extra indirection must be avoided. |
 | [`rustuya-core`](rustuya-core) | `no_std + alloc` protocol core — framing, crypto (v3.1–v3.5), and the connection + discovery state machines. No sockets, no timers, no clock: the driver injects `now` and an RNG. |
-| [`rustuya-tokio`](rustuya-tokio) | the `std` + tokio driver — TCP, UDP discovery, one timer per device, the OS RNG. Depend on this directly instead of the facade if you want one fewer crate in the tree. |
+| [`rustuya-tokio`](rustuya-tokio) | the `std` + tokio driver — TCP, UDP discovery, one timer per device, the OS RNG. Depending on it directly instead of the facade removes one crate from the tree. |
 
 ## Quick start (tokio)
 
@@ -51,13 +51,16 @@ use rustuya::tokio::{Device, Event, Version};
 
 #[tokio::main]
 async fn main() -> rustuya::tokio::Result<()> {
-    let dev = Device::builder("device_id_22chars0000", "0123456789abcdef")
+    let device_id = "YOUR_DEVICE_ID"; // Tuya device id (typically 20–22 chars)
+    let local_key = "YOUR_LOCAL_KEY"; // 16-char local key (Tuya IoT Platform / tinytuya wizard)
+
+    let dev = Device::builder(device_id, local_key)
         .address("192.168.1.50")
         .version(Version::V3_4)
         .connect()?;
 
     // The event stream of device pushes (state changes) and query replies.
-    // Subscribe *before* firing so the reply can't race your subscription.
+    // Subscribe *before* firing so the reply can't race the subscription.
     let mut events = dev.listener();
 
     dev.query().await?;                // fire a status query (fire-and-forget)
@@ -71,15 +74,15 @@ async fn main() -> rustuya::tokio::Result<()> {
 }
 ```
 
-The connection is managed for you: a dropped link reconnects with jittered backoff,
-a keepalive heartbeat holds it open, and idle-liveness surfaces a silently-dead
-peer promptly. Commands are **fire-and-forget** — the Tuya LAN protocol carries no
-request/response token, so a device's status frames and unsolicited pushes are
-indistinguishable and arrive asynchronously. Read them by audience: `listener()` for
-the full event stream (a slow-consumer gap is an observable `Event::Lagged`, not a
-silent drop), `watch_status()` if you only want the current value and never want to
-lag, or a `MultiListener` to fan many devices onto one id-tagged loop. Connection
-state itself is separate from the frame stream: `is_connected()` for right now,
+The connection is managed automatically: a dropped link reconnects with jittered
+backoff, a keepalive heartbeat holds it open, and idle-liveness surfaces a
+silently-dead peer promptly. Commands are **fire-and-forget** — the Tuya LAN
+protocol carries no request/response token, so a device's status frames and
+unsolicited pushes are indistinguishable and arrive asynchronously. Pick a reader
+by audience: `listener()` for the full event stream (a slow-consumer gap is an
+observable `Event::Lagged`, not a silent drop), `watch_status()` for only the
+current value with no lag, or a `MultiListener` to fan many devices onto one
+id-tagged loop. Connection state itself is separate from the frame stream: `is_connected()` for right now,
 `wait_connected()` to await it coming up, `watch_connected()` to react to every
 transition, and `watch_error()` for *why* a device won't come up (a wrong local key
 or version).
@@ -97,7 +100,7 @@ let dev = Device::builder(id, key).address(ip).connect_limiter(&limiter).connect
 
 The permit covers only the expensive part — the dial plus the v3.4/v3.5 handshake —
 and is handed back the moment the device is up, never held for the connection's
-lifetime. There is no cap unless you set one.
+lifetime. There is no cap unless one is set.
 
 ## Discovery
 
@@ -115,7 +118,7 @@ for info in disco.scan(std::time::Duration::from_secs(5)).await {
 }
 
 // Or resolve + connect without hand-typing an address (fills in ip and version):
-let dev = rustuya::tokio::Device::builder("device_id_22chars0000", "0123456789abcdef")
+let dev = rustuya::tokio::Device::builder("YOUR_DEVICE_ID", "YOUR_LOCAL_KEY")
     .discover(&disco, std::time::Duration::from_secs(10))
     .await?;
 ```
