@@ -51,8 +51,8 @@ use rustuya::tokio::{Device, Event, Version};
 
 #[tokio::main]
 async fn main() -> rustuya::tokio::Result<()> {
-    let device_id = "YOUR_DEVICE_ID"; // Tuya device id (typically 20–22 chars)
-    let local_key = "YOUR_LOCAL_KEY"; // 16-char local key (Tuya IoT Platform / tinytuya wizard)
+    let device_id = "YOUR_DEVICE_ID"; // Tuya device id
+    let local_key = "YOUR_LOCAL_KEY"; // Tuya local key
 
     let dev = Device::builder(device_id, local_key)
         .address("192.168.1.50")
