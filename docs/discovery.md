@@ -21,7 +21,7 @@ async fn main() -> rustuya::tokio::Result<()> {
         println!("{} at {} ({:?})", info.id, info.ip, info.version);
     }
 
-    let dev = Device::builder("device_id_22chars0000", "0123456789abcdef")
+    let dev = Device::builder("YOUR_DEVICE_ID", "YOUR_LOCAL_KEY")
         .discover(&discovery, Duration::from_secs(10))
         .await?;
     dev.wait_connected(Duration::from_secs(10)).await?;
@@ -47,7 +47,7 @@ use rustuya::tokio::{Device, Discovery, Version};
 #[tokio::main]
 async fn main() -> rustuya::tokio::Result<()> {
     let discovery = Discovery::new()?;
-    let dev = Device::builder("device_id_22chars0000", "0123456789abcdef")
+    let dev = Device::builder("YOUR_DEVICE_ID", "YOUR_LOCAL_KEY")
         .version(Version::Auto)
         .rediscover(&discovery)
         .connect()?;
