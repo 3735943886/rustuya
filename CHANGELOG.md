@@ -6,6 +6,20 @@ each tag are the matching `## [version]` section extracted from here.
 
 ## [Unreleased]
 
+## [0.4.8-rc.1] — 2026-12-22
+
+### Changed
+
+- Internal hardening, no behavior change: invariants that `expect()` asserted
+  from a distance are now proved by the compiler (`split_first_chunk` in the
+  v3.4/v3.5 handshake and 6699 frame parsing, a total `socket_ready`, the dial
+  address bound at its check). Short or malformed input still yields the same
+  `Truncated` / `InvalidPayload` errors.
+- Workspace lint `clippy::unwrap_used = "deny"`: library code states its
+  invariants with `?` or `expect("why")`, never a bare `unwrap()`.
+- `if-addrs` dependency 0.15 → 0.16.
+- CI builds `rustuya-core` for `wasm32-unknown-unknown`.
+
 ## [0.4.7] — 2026-11-15
 
 ### Added
