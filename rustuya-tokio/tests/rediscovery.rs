@@ -10,6 +10,9 @@
 //! and the announcement is injected only after the device is observed disconnected
 //! (a spin on the real `is_connected` predicate, not a `sleep`).
 
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

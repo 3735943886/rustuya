@@ -1,5 +1,8 @@
 //! A peer can keep TCP open while no longer reading. Saturate the real socket
 //! and command queue before testing shutdown, liveness and partial-write recovery.
+
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
 use std::time::Duration;
 
 use rustuya_core::{CommandType, crypto::TuyaCipher, frame, message::decode_message};

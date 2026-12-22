@@ -15,12 +15,10 @@
 //! `docs/DESIGN.md`, S1).
 
 use alloc::vec::Vec;
-use cipher::KeyInit;
 use crc::{CRC_32_ISO_HDLC, Crc};
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use hmac::Mac;
 
-use crate::crypto::TuyaCipher;
+use crate::crypto::{TuyaCipher, hmac_sha256};
 use crate::{CoreError, Result};
 
 pub const PREFIX_55AA: u32 = 0x0000_55AA;
@@ -33,7 +31,6 @@ pub const MAX_PAYLOAD_LEN: u32 = 256 * 1024;
 
 // Built once, `const` — the 0.3 core reconstructed this on every pack/unpack.
 const CRC32: Crc<u32> = Crc::<u32>::new(&CRC_32_ISO_HDLC);
-type HmacSha256 = Hmac<Sha256>;
 
 const H55AA: usize = 16; // prefix + seqno + cmd + len
 const H6699: usize = 18; // prefix + reserved + seqno + cmd + len
@@ -145,7 +142,7 @@ pub fn pack_55aa(seqno: u32, cmd: u32, body: &[u8], integrity: Integrity<'_>) ->
             out.extend_from_slice(&crc);
         }
         Integrity::Hmac(key) => {
-            let mut mac = HmacSha256::new_from_slice(key).expect("HMAC takes any key length");
+            let mut mac = hmac_sha256(key);
             mac.update(&out);
             out.extend_from_slice(&mac.finalize().into_bytes());
         }
@@ -173,7 +170,7 @@ pub fn unpack_55aa(data: &[u8], integrity: Integrity<'_>) -> Result<RawFrame> {
             }
         }
         Integrity::Hmac(key) => {
-            let mut mac = HmacSha256::new_from_slice(key).expect("HMAC takes any key length");
+            let mut mac = hmac_sha256(key);
             mac.update(signed);
             mac.verify_slice(footer)
                 .map_err(|_| CoreError::HmacMismatch)?;
@@ -223,11 +220,12 @@ pub fn pack_6699(
 pub fn unpack_6699(data: &[u8], key: &[u8]) -> Result<RawFrame> {
     let header = full_header(data, PREFIX_6699)?;
     let region = &data[H6699..header.frame_len - SUFFIX]; // iv + ciphertext + tag
-    if region.len() < 12 + 16 {
-        return Err(CoreError::InvalidPayload);
-    }
-    let iv: &[u8; 12] = region[..12].try_into().expect("checked len >= 12");
-    let ct_and_tag = &region[12..];
+    // iv (12) + ciphertext + tag (16): split the IV off as a typed array and
+    // insist on at least a full tag behind it.
+    let (iv, ct_and_tag) = region
+        .split_first_chunk::<12>()
+        .filter(|(_, rest)| rest.len() >= 16)
+        .ok_or(CoreError::InvalidPayload)?;
     let aad = &data[4..H6699];
 
     let cipher = TuyaCipher::new(key)?;

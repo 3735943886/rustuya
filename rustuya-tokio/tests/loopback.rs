@@ -6,6 +6,9 @@
 //! fanning out to the `listener()` bus. It is the from-scratch stand-in for the
 //! `tuyamock` E2E gate until that mock is wired in (M1.7).
 
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
+
 mod common;
 
 use std::time::Duration;

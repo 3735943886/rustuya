@@ -15,16 +15,12 @@
 //! handshake is deterministic under test.
 
 use alloc::vec::Vec;
-use cipher::KeyInit;
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use hmac::Mac;
 use zeroize::Zeroizing;
 
-use crate::crypto::TuyaCipher;
+use crate::crypto::{TuyaCipher, hmac_sha256};
 use crate::version::Version;
 use crate::{CoreError, Result};
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// An in-progress handshake, holding the client's nonce between steps.
 pub struct Handshake {
@@ -55,17 +51,17 @@ impl Handshake {
     /// Verifies the device's `SessKeyNegResp` and returns its `remote_nonce`.
     /// Rejects a short payload or a bad HMAC (wrong local key).
     pub fn verify_response(&self, remote_payload: &[u8], local_key: &[u8]) -> Result<[u8; 16]> {
-        if remote_payload.len() < 48 {
-            return Err(CoreError::Truncated);
-        }
-        let remote_nonce: [u8; 16] = remote_payload[..16].try_into().expect("checked len >= 16");
-        let remote_hmac = &remote_payload[16..48];
+        // remote_nonce (16) + HMAC-SHA256(local_key, local_nonce) (32).
+        let (remote_nonce, rest) = remote_payload
+            .split_first_chunk::<16>()
+            .ok_or(CoreError::Truncated)?;
+        let remote_hmac = rest.first_chunk::<32>().ok_or(CoreError::Truncated)?;
 
-        let mut mac = HmacSha256::new_from_slice(local_key).expect("HMAC takes any key length");
+        let mut mac = hmac_sha256(local_key);
         mac.update(&self.local_nonce);
         mac.verify_slice(remote_hmac)
             .map_err(|_| CoreError::HmacMismatch)?;
-        Ok(remote_nonce)
+        Ok(*remote_nonce)
     }
 
     /// Derives the session key and the finish HMAC.
@@ -75,7 +71,7 @@ impl Handshake {
         remote_nonce: &[u8; 16],
         local_key: &[u8],
     ) -> Result<Finished> {
-        let mut mac = HmacSha256::new_from_slice(local_key).expect("HMAC takes any key length");
+        let mut mac = hmac_sha256(local_key);
         mac.update(remote_nonce);
         let finish_hmac = mac.finalize().into_bytes().to_vec();
 
@@ -114,7 +110,7 @@ mod tests {
 
     /// Builds a valid `SessKeyNegResp` for the given nonces/key.
     fn good_response() -> Vec<u8> {
-        let mut mac = HmacSha256::new_from_slice(LOCAL_KEY).unwrap();
+        let mut mac = hmac_sha256(LOCAL_KEY);
         mac.update(&LOCAL_NONCE);
         let hmac = mac.finalize().into_bytes();
         let mut resp = REMOTE_NONCE.to_vec();

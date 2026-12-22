@@ -21,6 +21,18 @@ use crate::{CoreError, Result};
 
 const BLOCK: usize = 16;
 
+/// HMAC-SHA256, as both the v3.4/v3.5 frame footer and the session-key
+/// handshake use it.
+pub(crate) type HmacSha256 = hmac::Hmac<sha2::Sha256>;
+
+/// Keys an [`HmacSha256`]. Infallible: HMAC accepts a key of any length (an
+/// over-long key is hashed down), so `new_from_slice` never returns its
+/// `InvalidLength` error — the `hmac` crate's own `KeyInit::new` relies on the
+/// same fact. This is the one place that invariant is asserted.
+pub(crate) fn hmac_sha256(key: &[u8]) -> HmacSha256 {
+    <HmacSha256 as hmac::KeyInit>::new_from_slice(key).expect("HMAC accepts keys of any length")
+}
+
 /// A key-bound cipher for one device session (16-byte AES-128 key).
 pub struct TuyaCipher {
     key: [u8; 16],

@@ -49,3 +49,6 @@ sha2 = "0.11"
 # log::{debug,warn} (probe sends, route pruning, listener lag) surface under
 # RUST_LOG. Example-only; not a library dependency.
 env_logger = "0.11"
+
+[lints]
+workspace = true
