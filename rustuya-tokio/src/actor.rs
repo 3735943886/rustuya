@@ -243,19 +243,24 @@ async fn run_inner(acfg: ActorConfig, mut cmd_rx: mpsc::Receiver<Cmd>, sinks: &S
                     &mut rng,
                 );
             }
-            if addr.is_none() || fsm.version() == rustuya_core::Version::Auto {
-                log::debug!(
-                    "{id}: address or protocol version not discovered; retrying with connection backoff"
-                );
-                if let Some(disco) = &discovery {
-                    disco.request_scan();
+            // Dial only with both an address and a concrete protocol version;
+            // binding the address here lets the compiler carry that proof to the
+            // dial below.
+            let dial_addr = match addr.as_mut() {
+                Some(a) if fsm.version() != rustuya_core::Version::Auto => a,
+                _ => {
+                    log::debug!(
+                        "{id}: address or protocol version not discovered; retrying with connection backoff"
+                    );
+                    if let Some(disco) = &discovery {
+                        disco.request_scan();
+                    }
+                    fsm.handle_input(Input::ConnectFailed, now_since(base), &mut rng);
+                    sinks.down(LinkFailure::NotLocated);
+                    settle(&id, &mut fsm, &mut stream, sinks, &mut tx, None);
+                    continue;
                 }
-                fsm.handle_input(Input::ConnectFailed, now_since(base), &mut rng);
-                sinks.down(LinkFailure::NotLocated);
-                settle(&id, &mut fsm, &mut stream, sinks, &mut tx, None);
-                continue;
-            }
-            let dial_addr = addr.as_mut().expect("resolved before dialing");
+            };
             if let Some(limiter) = &connect_limiter {
                 match await_permit(limiter, &mut cmd_rx, dial_addr).await {
                     Some((p, version)) => {
@@ -344,7 +349,7 @@ async fn run_inner(acfg: ActorConfig, mut cmd_rx: mpsc::Receiver<Cmd>, sinks: &S
                     return;
                 }
             },
-            ready = socket_ready(&stream, !tx.is_empty()), if stream.is_some() => {
+            ready = socket_ready(stream.as_ref(), !tx.is_empty()), if stream.is_some() => {
                 let result = ready.and_then(|ready| {
                     let socket = stream.as_ref().expect("guarded by select");
                     if ready.is_readable() {
@@ -430,20 +435,23 @@ async fn await_permit(
 
 /// Wait for readiness only; the actual reads/writes below are nonblocking.
 /// Cancelling this wait never loses a partially written frame.
+///
+/// With no socket there is nothing to become ready, so this never resolves.
+/// `select!` builds this future even when its `stream.is_some()` guard disables
+/// the branch; being total here keeps that correct without leaning on the guard.
 async fn socket_ready(
-    stream: &Option<TcpStream>,
+    stream: Option<&TcpStream>,
     writing: bool,
 ) -> std::io::Result<tokio::io::Ready> {
+    let Some(stream) = stream else {
+        return std::future::pending().await;
+    };
     let interest = if writing {
         Interest::READABLE | Interest::WRITABLE
     } else {
         Interest::READABLE
     };
-    stream
-        .as_ref()
-        .expect("guarded by select")
-        .ready(interest)
-        .await
+    stream.ready(interest).await
 }
 
 /// Retain the exact write offset across socket reads and timer ticks. Commands

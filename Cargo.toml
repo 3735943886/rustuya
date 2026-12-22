@@ -30,3 +30,9 @@ readme = "README.md"
 [workspace.dependencies]
 rustuya-core = { path = "rustuya-core", version = "0.4.7" }
 rustuya-tokio = { path = "rustuya-tokio", version = "0.4.7" }
+
+# Lints shared by every member (`[lints] workspace = true`). A bare `unwrap()`
+# states no invariant; library code uses `?` or an `expect("why this holds")`
+# instead. Tests are exempt via clippy.toml's `allow-unwrap-in-tests`.
+[workspace.lints.clippy]
+unwrap_used = "deny"

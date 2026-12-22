@@ -1,4 +1,7 @@
 //! Address resolution uses the same actor, backoff, limiter and shutdown as TCP.
+
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
 use rustuya_core::{CommandType, frame};
 use rustuya_tokio::{ConnectLimiter, ConnectionState, Device, Discovery, Version};
 use std::time::Duration;

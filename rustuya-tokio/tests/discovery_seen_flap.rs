@@ -12,6 +12,9 @@
 //! announcement is unambiguously a `Seen`, not a `Found`; and the announcement is
 //! (re)sent until the device reconnects (UDP is lossy) — never a fixed sleep.
 
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

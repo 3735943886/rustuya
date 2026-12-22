@@ -16,6 +16,9 @@
 //! probe counting uses an atomic asserted against a coalescing bound, never a
 //! sleep-derived number.
 
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
+
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};

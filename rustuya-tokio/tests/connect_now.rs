@@ -7,6 +7,9 @@
 //! Deterministic: the mock `accept()`s the revival connection (no timing guess),
 //! and `connect_now()` is issued only after the device is observed disconnected.
 
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -17,6 +17,9 @@
 //! and the announcement is re-sent until the device connects (UDP is lossy) —
 //! never a fixed sleep.
 
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

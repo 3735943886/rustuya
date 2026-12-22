@@ -5,6 +5,9 @@
 //! right device id, (2) `add`/`remove`/`len` bookkeeping, (3) the status watch latches
 //! the last frame as *state* (readable without consuming the event stream).
 
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 

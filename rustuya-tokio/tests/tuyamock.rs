@@ -14,6 +14,9 @@
 //! `auto_reconnect` + a short backoff, so its own dial-retry loop connects as
 //! soon as the mock finishes binding — `wait_connected` is the sync edge.
 
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
+
 mod common;
 
 use std::process::{Child, Command, Stdio};

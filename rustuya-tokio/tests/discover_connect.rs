@@ -2,6 +2,9 @@
 //! address and version drive a TCP connect, and `status()` round-trips — all
 //! without the caller supplying an address or version. Deterministic (no waits).
 
+// Test helpers outside `#[test]` fns aren't covered by `allow-unwrap-in-tests`.
+#![allow(clippy::unwrap_used)]
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -1,0 +1,2 @@
+# Test code may unwrap freely; see [workspace.lints.clippy] in Cargo.toml.
+allow-unwrap-in-tests = true

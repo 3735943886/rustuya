@@ -39,3 +39,6 @@ serde_json = { version = "1", default-features = false, features = ["alloc"] }
 # Best-effort wiping of key material on drop (local key, session key, cipher key
 # schedules). no_std + alloc; RustCrypto already speaks it.
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[lints]
+workspace = true

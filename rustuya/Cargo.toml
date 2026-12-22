@@ -39,3 +39,6 @@ tokio = ["dep:rustuya-tokio"]
 
 [dependencies]
 rustuya-tokio = { workspace = true, optional = true }
+
+[lints]
+workspace = true
