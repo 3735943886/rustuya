@@ -11,6 +11,8 @@ license.workspace = true
 description = "Sans-I/O no_std core for the Tuya local protocol (protocol, crypto, state machines)"
 repository.workspace = true
 readme.workspace = true
+keywords = ["tuya", "smart-home", "iot", "no-std", "sans-io"]
+categories = ["network-programming", "embedded", "no-std"]
 
 [lib]
 name = "rustuya_core"

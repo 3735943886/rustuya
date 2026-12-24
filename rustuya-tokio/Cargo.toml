@@ -15,6 +15,8 @@ license.workspace = true
 description = "Tokio driver for the sans-I/O rustuya-core Tuya protocol FSM"
 repository.workspace = true
 readme.workspace = true
+keywords = ["tuya", "smart-home", "iot", "tokio", "async"]
+categories = ["network-programming", "asynchronous"]
 
 [lib]
 name = "rustuya_tokio"

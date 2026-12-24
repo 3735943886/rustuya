@@ -29,6 +29,8 @@ license.workspace = true
 description = "Facade crate for the sans-I/O rustuya Tuya local-protocol library: re-exports driver crates behind features"
 repository.workspace = true
 readme.workspace = true
+keywords = ["tuya", "smart-home", "iot", "home-automation", "tokio"]
+categories = ["network-programming", "asynchronous", "embedded"]
 
 [package.metadata.docs.rs]
 all-features = true
