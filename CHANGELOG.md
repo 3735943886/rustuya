@@ -6,6 +6,8 @@ each tag are the matching `## [version]` section extracted from here.
 
 ## [Unreleased]
 
+## [0.4.8-rc.2] — 2026-12-27
+
 ### Added
 
 - Core: `Discovery::set_local_ips()` and
