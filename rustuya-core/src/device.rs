@@ -191,6 +191,8 @@ pub struct Device {
     seqno: u32,
     /// Consecutive failed/lost connections; reset to 0 on reaching `Connected`.
     attempt: u32,
+    /// The last connection ended during the session-key handshake.
+    handshake_failed: bool,
     /// When to redial while in `Backoff`.
     deadline: Option<Instant>,
     /// When to send the next keepalive `HeartBeat` while `Connected`.
@@ -216,6 +218,7 @@ impl Device {
             handshake: None,
             seqno: 1,
             attempt: 0,
+            handshake_failed: false,
             deadline: None,
             next_heartbeat: None,
             idle_deadline: None,
@@ -343,6 +346,20 @@ impl Device {
     #[must_use]
     pub fn is_establishing(&self) -> bool {
         matches!(self.state, State::Connecting | State::Handshaking)
+    }
+
+    /// Whether the device is waiting out a backoff that a **failed session-key
+    /// handshake** armed: the peer was reachable but did not complete negotiation
+    /// (typically a wrong local key).
+    ///
+    /// An announcement proves reachability, which was never the problem here, so a
+    /// driver should not turn one into [`Input::ConnectNow`] while this is `true`
+    /// unless it brings a new address: redialing on every announcement defeats the
+    /// backoff, and repeated failed negotiations are reported to lock up some
+    /// devices until they are power-cycled.
+    #[must_use]
+    pub fn is_backing_off_failed_handshake(&self) -> bool {
+        self.state == State::Backoff && self.handshake_failed
     }
 
     // -- transitions ---------------------------------------------------------
@@ -551,16 +568,19 @@ impl Device {
     /// Leaving a live (Handshaking/Connected) state: surface Disconnected, clear
     /// session state, and re-arm backoff (or go terminal).
     fn disconnect(&mut self, now: Instant, rng: &mut impl Rng) {
+        let handshake_failed = self.state == State::Handshaking;
         self.session_key = None;
         self.handshake = None;
         self.events.push_back(Event::Disconnected);
         self.arm_backoff(now, rng);
+        self.handshake_failed = handshake_failed;
     }
 
     /// Compute the next redial deadline (or go terminal if `!auto_reconnect`).
     fn arm_backoff(&mut self, now: Instant, rng: &mut impl Rng) {
         self.session_key = None;
         self.handshake = None;
+        self.handshake_failed = false; // `disconnect` re-sets it when it applies
         self.next_heartbeat = None; // no keepalive/liveness timing while down
         self.idle_deadline = None;
         self.handshake_deadline = None;
@@ -1145,6 +1165,36 @@ mod tests {
         dev.handle_input(Input::ConnectNow { version: None }, T0, &mut rng);
         assert!(dev.wants_connect());
         assert_eq!(dev.poll_timeout(), None);
+    }
+
+    /// Only a failure *during the handshake* counts, and only until something else
+    /// ends an attempt: a dial that then fails means the device went away, so its
+    /// next announcement is news again.
+    #[test]
+    fn a_failed_handshake_is_reported_until_another_outcome_replaces_it() {
+        let backoff = Backoff {
+            base: Duration::from_secs(60),
+            max: Duration::from_secs(60),
+            jitter: Duration::ZERO,
+        };
+        let mut rng = SeededRng(1);
+        let mut dev = Device::new(cfg_with(Version::V3_4, true, backoff));
+        dev.handle_input(Input::Connected, T0, &mut rng);
+        assert!(!dev.is_backing_off_failed_handshake(), "still negotiating");
+        dev.handle_input(Input::Closed, T0, &mut rng);
+        assert!(dev.is_backing_off_failed_handshake());
+
+        // An explicit connect_now still redials at once.
+        dev.handle_input(Input::ConnectNow { version: None }, T0, &mut rng);
+        assert!(dev.wants_connect());
+        dev.handle_input(Input::ConnectFailed, T0, &mut rng);
+        assert!(!dev.is_backing_off_failed_handshake());
+
+        // v3.3 has no handshake: a drop is a lost link, not a failed one.
+        let mut dev = Device::new(cfg_with(Version::V3_3, true, backoff));
+        dev.handle_input(Input::Connected, T0, &mut rng);
+        dev.handle_input(Input::Closed, T0, &mut rng);
+        assert!(!dev.is_backing_off_failed_handshake());
     }
 
     #[test]

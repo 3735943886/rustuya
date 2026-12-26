@@ -255,6 +255,14 @@ impl Discovery {
         self.next_broadcast
     }
 
+    /// Replace [`Config::local_ips`], effective from the next probe round. Local
+    /// addresses change under a long-lived host (DHCP, WiFi switch, an interface
+    /// that comes up late), so the driver refreshes them rather than fixing them at
+    /// construction.
+    pub fn set_local_ips(&mut self, ips: Vec<Ipv4Addr>) {
+        self.cfg.local_ips = ips;
+    }
+
     /// Number of devices currently remembered (for diagnostics/tests).
     #[must_use]
     pub fn cached(&self) -> usize {
@@ -903,6 +911,23 @@ mod tests {
             vec![Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 1, 1)]
         );
         assert_eq!(legacy, 2, "6666 + 6667 legacy probes");
+    }
+
+    #[test]
+    fn replaced_local_ips_apply_from_the_next_round() {
+        let mut d = disco(); // starts with 192.168.0.100
+        let mut rng = SeededRng(7);
+        let moved = Ipv4Addr::new(10, 0, 0, 9);
+        d.set_local_ips(vec![moved]);
+        d.handle_input(Input::StartScan, Instant::from_millis(0), &mut rng);
+        d.handle_timeout(Instant::from_millis(0), &mut rng);
+        let mut sources = Vec::new();
+        while let Some((_, port, source)) = d.poll_transmit() {
+            if port == 7000 {
+                sources.push(source);
+            }
+        }
+        assert_eq!(sources, vec![Some(moved)]);
     }
 
     #[test]

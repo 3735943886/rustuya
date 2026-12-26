@@ -338,6 +338,15 @@ async fn run_inner(acfg: ActorConfig, mut cmd_rx: mpsc::Receiver<Cmd>, sinks: &S
                 // IP change (DHCP renewal, etc.) redials the *new* target rather
                 // than the stale one fixed at spawn.
                 Some(Cmd::ConnectNow { addr: new_addr, version }) => {
+                    // An announcement from the address that just failed our
+                    // handshake changes nothing: let the backoff run instead of
+                    // renegotiating every few seconds. Only discovery sends an
+                    // address, so an explicit `connect_now()` is never held back.
+                    let nothing_new = new_addr.is_some() && new_addr == addr;
+                    if nothing_new && fsm.is_backing_off_failed_handshake() {
+                        log::trace!("{id}: re-announced after a failed handshake; keeping backoff");
+                        continue;
+                    }
                     if let Some(a) = new_addr {
                         addr = Some(a);
                     }

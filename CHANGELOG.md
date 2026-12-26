@@ -6,6 +6,34 @@ each tag are the matching `## [version]` section extracted from here.
 
 ## [Unreleased]
 
+### Added
+
+- Core: `Discovery::set_local_ips()` and
+  `Device::is_backing_off_failed_handshake()`, for drivers.
+
+### Changed
+
+- Discovery probes every attached LAN by default, not only the one behind the
+  default route: one v3.5 probe per subnet, so probe-only devices on a second NIC
+  are found without `local_ips()`.
+- An announcement no longer cuts short the reconnect backoff after a failed
+  v3.4/v3.5 handshake, unless it brings a new address. A device with a wrong local
+  key was renegotiated on every announcement, and repeated failed negotiations are
+  reported to lock up some devices until they are power-cycled. A failed dial or a
+  lost link is still redialed at once, as is an explicit `connect_now()`.
+
+### Fixed
+
+- `Discovery::scan()` and `discover_for()` left out devices discovery already
+  knew, so on a long-lived `Discovery` a repeated scan came back empty. They now
+  list every device heard during the window.
+- Auto-detected probe source addresses were fixed at build time and went stale
+  after a DHCP renewal or network switch, or stayed missing when started before
+  the network. They are looked up again before each probe round.
+- A UDP receive error stopped discovery listening on that port for good; it now
+  keeps listening and logs a warning. A probe round in which nothing could be sent
+  is also logged as a warning instead of at debug.
+
 ## [0.4.8-rc.1] — 2026-12-22
 
 ### Changed

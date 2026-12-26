@@ -124,12 +124,9 @@ fn remember_at(known: &Known, info: &DeviceInfo, cap: usize, at: StdInstant) {
 }
 
 /// Everything the actor pushes results out through, grouped so `run` and `settle`
-/// pass one value instead of a long argument list: the outbound probe sockets
-/// (default + per-source), the announcement bus, the `known` cache, and the
-/// reconnect routing registry.
+/// pass one value instead of a long argument list: the announcement bus, the
+/// `known` cache, and the reconnect routing registry.
 struct Sinks {
-    default_send: UdpSocket,
-    send_socks: BTreeMap<Ipv4Addr, UdpSocket>,
     found_tx: broadcast::Sender<DeviceInfo>,
     known: Known,
     /// `known`'s capacity (see [`remember`]).
@@ -167,36 +164,138 @@ fn usable_sources(addrs: impl IntoIterator<Item = Ipv4Addr>) -> Vec<Ipv4Addr> {
     out
 }
 
-/// Best-effort local IPv4 source(s) for v3.5 probes.
+/// Best-effort local IPv4 sources for v3.5 probes: one per attached LAN.
 ///
-/// First choice is the interface the kernel would route *out of*: a connected but
+/// The interface the kernel would route *out of* comes first: a connected but
 /// never-written UDP socket reveals it without sending a byte (the target only
 /// steers the route lookup, so it is an RFC 5737 documentation address — no third
-/// party is named or contacted). That needs a default route, which an isolated
-/// IoT LAN — this library's home turf — often lacks. Then fall back to every
-/// operational, broadcast-capable, non-tunnel interface address: one probe per
-/// source beats the `0.0.0.0` probe the core would otherwise send, which some
-/// firmware ignores. Empty means neither worked (the caller warns).
+/// party is named or contacted). It is neither always there (an isolated `IoT` LAN
+/// has no default route) nor enough (devices often sit behind a second NIC), so
+/// every operational, broadcast-capable, non-tunnel interface is added. Empty
+/// means neither worked.
 fn detect_local_ipv4s() -> Vec<Ipv4Addr> {
-    if let Ok(sock) = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-        && sock.connect((Ipv4Addr::new(203, 0, 113, 1), 9)).is_ok()
-        && let Ok(addr) = sock.local_addr()
-        && let std::net::IpAddr::V4(v4) = addr.ip()
-    {
-        let routed = usable_sources([v4]);
-        if !routed.is_empty() {
-            return routed;
+    let routed = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .and_then(|sock| {
+            sock.connect((Ipv4Addr::new(203, 0, 113, 1), 9))?;
+            sock.local_addr()
+        })
+        .ok()
+        .and_then(|addr| match addr.ip() {
+            std::net::IpAddr::V4(v4) => Some(v4),
+            std::net::IpAddr::V6(_) => None,
+        });
+    let ifaces = if_addrs::get_if_addrs().unwrap_or_default();
+    select_sources(
+        routed,
+        ifaces.into_iter().filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(ref v4)
+                if i.is_oper_up() && !i.is_p2p && v4.broadcast.is_some() =>
+            {
+                Some((v4.ip, v4.netmask))
+            }
+            _ => None,
+        }),
+    )
+}
+
+/// The routed address, then one `(address, netmask)` per further subnet. A subnet
+/// is probed once however many addresses the host has on it (WiFi + Ethernet,
+/// aliases): each extra probe would make every device there answer again.
+fn select_sources(
+    routed: Option<Ipv4Addr>,
+    ifaces: impl IntoIterator<Item = (Ipv4Addr, Ipv4Addr)>,
+) -> Vec<Ipv4Addr> {
+    let masks: BTreeMap<Ipv4Addr, Ipv4Addr> = ifaces.into_iter().collect();
+    let mut out = usable_sources(routed);
+    for ip in usable_sources(masks.keys().copied()) {
+        let mask = masks[&ip];
+        if !out.iter().any(|kept| *kept & mask == ip & mask) {
+            out.push(ip);
         }
     }
-    let Ok(ifaces) = if_addrs::get_if_addrs() else {
-        return Vec::new();
-    };
-    usable_sources(ifaces.into_iter().filter_map(|i| match i.addr {
-        if_addrs::IfAddr::V4(v4) if i.is_oper_up() && !i.is_p2p && v4.broadcast.is_some() => {
-            Some(v4.ip)
+    out
+}
+
+/// The outbound probe side: which local addresses to probe from, and a socket
+/// bound to each so its broadcast egresses that interface.
+struct Prober {
+    /// Carries untagged probes, and those of a source that would not bind.
+    default_send: UdpSocket,
+    by_source: BTreeMap<Ipv4Addr, UdpSocket>,
+    sources: Vec<Ipv4Addr>,
+    /// How to look the sources up again; `None` when the caller fixed them.
+    detect: Option<Box<dyn Fn() -> Vec<Ipv4Addr> + Send>>,
+    /// No probe of the last round could be sent (so the warning is logged once
+    /// per outage, not once per round).
+    send_failing: bool,
+}
+
+impl Prober {
+    /// Bring sources and sockets up to date with the host's interfaces. Run before
+    /// each round: a source frozen at startup goes stale on a DHCP renewal or WiFi
+    /// switch, or is missing altogether when we start before the network does.
+    fn refresh(&mut self, fsm: &mut DiscoveryFsm) {
+        if let Some(detect) = &self.detect {
+            let found = detect();
+            if found != self.sources {
+                log::debug!(
+                    "discovery: probe sources changed: {:?} -> {found:?}",
+                    self.sources
+                );
+                self.sources.clone_from(&found);
+                fsm.set_local_ips(found);
+            }
         }
-        _ => None,
-    }))
+        self.bind_sources(log::Level::Debug);
+    }
+
+    /// Bind a socket for every source lacking one and drop those of former sources.
+    fn bind_sources(&mut self, on_error: log::Level) {
+        let sources = &self.sources;
+        self.by_source.retain(|ip, _| sources.contains(ip));
+        for &ip in sources {
+            if self.by_source.contains_key(&ip) {
+                continue;
+            }
+            match bind_send_from(ip) {
+                Ok(s) => {
+                    self.by_source.insert(ip, s);
+                }
+                // A source we can't bind (interface gone) falls back to default.
+                Err(e) => log::log!(on_error, "discovery: bind send from {ip} failed: {e}"),
+            }
+        }
+    }
+
+    /// Broadcast every queued probe, each from the socket of its tagged source.
+    async fn send_queued(&mut self, fsm: &mut DiscoveryFsm) {
+        let mut sent = false;
+        let mut last_error = None;
+        while let Some((bytes, port, source)) = fsm.poll_transmit() {
+            let dst = SocketAddr::from((Ipv4Addr::BROADCAST, port));
+            let sock = source
+                .and_then(|s| self.by_source.get(&s))
+                .unwrap_or(&self.default_send);
+            match sock.send_to(&bytes, dst).await {
+                Ok(_) => sent = true,
+                Err(e) => {
+                    log::debug!("discovery probe send to {dst} from {source:?} failed: {e}");
+                    last_error = Some(e);
+                }
+            }
+        }
+        if sent {
+            self.send_failing = false;
+        } else if let Some(e) = last_error
+            && !self.send_failing
+        {
+            self.send_failing = true;
+            log::warn!(
+                "discovery: no probe could be sent ({e}); devices that only answer probes \
+                 will not be found until this recovers"
+            );
+        }
+    }
 }
 
 /// Bind a UDP socket for **receiving** broadcasts on `port`, shareable with other
@@ -250,7 +349,7 @@ impl Default for DiscoveryBuilder {
             // Raise via `probe_cadence` for a multi-round burst per scan.
             broadcast_burst: Some(1),
             active: true,
-            local_ips: Vec::new(), // auto-detect one at build
+            local_ips: Vec::new(), // auto-detect
             // Found-device broadcast ring depth. Preallocated, but only *once* per
             // `Discovery` (shared app-wide, not per device), so a round default is
             // fine; tunable via `capacity()`.
@@ -345,7 +444,8 @@ impl DiscoveryBuilder {
     }
 
     /// A local IPv4 stamped into v3.5 probes (so devices know where to reply).
-    /// Sets a single source; defaults to best-effort auto-detection of one.
+    /// Fixes a single source. By default sources are auto-detected, one per attached
+    /// LAN, and looked up again before each probe round.
     #[must_use]
     pub fn local_ip(mut self, ip: Ipv4Addr) -> Self {
         self.local_ips = vec![ip];
@@ -386,38 +486,35 @@ impl DiscoveryBuilder {
             return Err(TuyaError::Config("no discovery port could be bound"));
         }
 
-        // Resolve probe sources: explicit list, else best-effort auto-detect one.
-        let local_ips: Vec<Ipv4Addr> = if self.local_ips.is_empty() {
+        // Probe sources: the explicit list, else auto-detected (and re-detected
+        // before each round, see `Prober::refresh`).
+        let auto = self.local_ips.is_empty();
+        let sources = if auto {
             let found = detect_local_ipv4s();
             if found.is_empty() && self.active {
                 log::warn!(
-                    "discovery: no local IPv4 source found; active v3.5 probes will carry \
-                     0.0.0.0, which some firmware ignores — set one with `local_ip()`"
+                    "discovery: no local IPv4 source found; until one comes up, active v3.5 \
+                     probes carry 0.0.0.0, which some firmware ignores"
                 );
             }
             found
         } else {
-            self.local_ips.clone()
+            self.local_ips
         };
-        // The default (any-interface) socket carries untagged probes; each source
-        // gets its own socket so its broadcast egresses that interface.
-        let default_send = bind_send().map_err(TuyaError::Io)?;
-        let mut send_socks: BTreeMap<Ipv4Addr, UdpSocket> = BTreeMap::new();
-        for &ip in &local_ips {
-            match bind_send_from(ip) {
-                Ok(s) => {
-                    send_socks.insert(ip, s);
-                }
-                // A source we can't bind (interface gone) falls back to default.
-                Err(e) => log::warn!("discovery: bind send from {ip} failed: {e}"),
-            }
-        }
+        let mut prober = Prober {
+            default_send: bind_send().map_err(TuyaError::Io)?,
+            by_source: BTreeMap::new(),
+            sources: sources.clone(),
+            detect: auto.then(|| Box::new(detect_local_ipv4s) as _),
+            send_failing: false,
+        };
+        prober.bind_sources(log::Level::Warn);
 
         let core = CoreConfig {
             cache_ttl: crate::core_dur(self.cache_ttl),
             broadcast_interval: crate::core_dur(self.broadcast_interval),
             broadcast_burst: self.broadcast_burst,
-            local_ips,
+            local_ips: sources,
             require_source_match: self.require_source_match,
             max_entries: self.max_devices,
         };
@@ -433,8 +530,6 @@ impl DiscoveryBuilder {
         let routes: Routes = Arc::new(Mutex::new(BTreeMap::new()));
 
         let sinks = Sinks {
-            default_send,
-            send_socks,
             found_tx: found_tx.clone(),
             known: known.clone(),
             max_known: self.max_devices,
@@ -444,7 +539,7 @@ impl DiscoveryBuilder {
         let active = self.active;
         tokio::spawn(async move {
             let _done = done_tx;
-            run(core, recv_socks, active, ctrl_rx, want_rx, sinks).await;
+            run(core, recv_socks, active, ctrl_rx, want_rx, prober, sinks).await;
         });
 
         Ok(Discovery {
@@ -507,9 +602,14 @@ impl Discovery {
     /// by id). The standalone enumerate — "list the Tuya devices on my LAN" — that
     /// needs no [`Device`](crate::Device). `window` is caller-chosen (no library
     /// cadence). Combines the active-probe replies with ongoing passive traffic.
+    ///
+    /// Every device heard during the window is listed, already known or not; one
+    /// that stays silent is not. For everything heard so far, see
+    /// [`known`](Self::known).
     pub async fn scan(&self, window: StdDuration) -> Vec<DeviceInfo> {
+        let since = StdInstant::now();
         self.request_scan();
-        self.discover_for(window).await
+        self.heard_since(since, window).await
     }
 
     /// Register a device's actor so the discovery loop can wake it directly (O(1))
@@ -588,7 +688,8 @@ impl Discovery {
 
     /// A snapshot of every device discovered so far (id → info). Not time-filtered;
     /// pair with [`last_seen`](Self::last_seen) to drop long-silent devices at your
-    /// own threshold.
+    /// own threshold. Bounded by
+    /// [`max_devices`](DiscoveryBuilder::max_devices).
     #[must_use]
     pub fn known(&self) -> Vec<DeviceInfo> {
         lock(&self.known)
@@ -601,32 +702,36 @@ impl Discovery {
     ///
     /// Exposes the raw fact so the caller decides what "too stale" means — a
     /// resolved address (from [`find`](Self::find) or a linked device) is only a
-    /// hint, and the map never evicts, so a device that went offline keeps its
-    /// last address indefinitely. Pair this with [`known`](Self::known) to filter
+    /// hint. Entries never expire by age, so a device that went offline keeps its
+    /// last address until [`max_devices`](DiscoveryBuilder::max_devices) is reached
+    /// and it is the longest-silent one. Pair this with [`known`](Self::known) to filter
     /// out long-silent devices at your own threshold.
     #[must_use]
     pub fn last_seen(&self, device_id: &str) -> Option<StdDuration> {
         lock(&self.known).get(device_id).map(|(_, at)| at.elapsed())
     }
 
-    /// Collect every distinct device seen during a `window` (deduped by id, latest
-    /// announcement wins).
+    /// Collect every distinct device heard during a `window`, already known or not
+    /// (deduped by id, latest announcement wins). [`scan`](Self::scan) without the
+    /// active probe. Returns early if discovery is closed.
     pub async fn discover_for(&self, window: StdDuration) -> Vec<DeviceInfo> {
-        let mut stream = self.discovered();
-        let mut seen: std::collections::BTreeMap<String, DeviceInfo> =
-            std::collections::BTreeMap::new();
-        let deadline = tokio::time::sleep(window);
-        tokio::pin!(deadline);
-        loop {
-            tokio::select! {
-                _ = &mut deadline => break,
-                r = stream.recv() => match r {
-                    Ok(info) => { seen.insert(info.id.clone(), info); }
-                    Err(_) => break,
-                }
-            }
-        }
-        seen.into_values().collect()
+        self.heard_since(StdInstant::now(), window).await
+    }
+
+    /// Wait out `window`, then list what was heard at or after `since`.
+    ///
+    /// Read from the `known` map, not the announcement bus: the bus carries only
+    /// new or changed devices, so a device discovery already knew would be missing
+    /// from every scan, and a lagging subscriber would lose more.
+    async fn heard_since(&self, since: StdInstant, window: StdDuration) -> Vec<DeviceInfo> {
+        let mut done = self.done.clone();
+        // Nothing is ever sent on `done`; it resolves when the actor is gone.
+        let _ = tokio::time::timeout(window, done.changed()).await;
+        lock(&self.known)
+            .values()
+            .filter(|(_, at)| *at >= since)
+            .map(|(info, _)| info.clone())
+            .collect()
     }
 
     /// Stop the discovery task and wait for its readers to exit. Idempotent.
@@ -677,6 +782,43 @@ impl tokio_stream::Stream for Discovered {
     }
 }
 
+/// Largest datagram worth decoding. Announcements run a few hundred bytes.
+const MAX_ANNOUNCEMENT: usize = 8192;
+
+/// Forward every datagram on `sock` until the actor is gone.
+///
+/// A receive error never ends the loop: it reports a passing condition (the
+/// network went down, an ICMP error), while stopping would leave this port deaf
+/// for the life of the `Discovery` with nothing visibly wrong. Nor does it need a
+/// delay: reading the error clears it, so the next receive waits for data again.
+async fn read_datagrams(sock: UdpSocket, tx: mpsc::Sender<(Vec<u8>, std::net::IpAddr)>) {
+    // Room for any UDP datagram: one that overruns the buffer is an error on
+    // Windows, which anyone on the LAN could then provoke.
+    let mut buf = vec![0u8; usize::from(u16::MAX)];
+    let mut failing = false;
+    loop {
+        match sock.recv_from(&mut buf).await {
+            Ok((n, from)) => {
+                failing = false;
+                if n <= MAX_ANNOUNCEMENT && tx.send((buf[..n].to_vec(), from.ip())).await.is_err() {
+                    break; // actor gone
+                }
+            }
+            Err(e) => {
+                // Loud once per outage, then quiet.
+                if failing {
+                    log::debug!("discovery recv error: {e}");
+                } else {
+                    failing = true;
+                    log::warn!("discovery recv error, still listening: {e}");
+                }
+                // Stay cancellable whatever the socket does.
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+}
+
 /// The discovery actor: reader tasks funnel datagrams into `dgram_rx`, and this
 /// loop drives the FSM and the outbound broadcast socket.
 async fn run(
@@ -685,6 +827,7 @@ async fn run(
     active: bool,
     mut ctrl_rx: mpsc::Receiver<Ctrl>,
     mut want_rx: mpsc::Receiver<()>,
+    mut prober: Prober,
     sinks: Sinks,
 ) {
     let mut fsm = DiscoveryFsm::new(core);
@@ -698,33 +841,14 @@ async fn run(
     let mut readers = JoinSet::new();
     for sock in recv_socks {
         let tx = dgram_tx.clone();
-        readers.spawn(async move {
-            // UDP has no reassembly: one datagram, one recv, and `recv_from`
-            // silently truncates anything past the buffer. Announce datagrams run a
-            // few hundred bytes; 8 KiB is generous headroom so an oversized one is
-            // never clipped into a decode failure — i.e. a silently-missed device.
-            let mut buf = vec![0u8; 8192];
-            loop {
-                match sock.recv_from(&mut buf).await {
-                    Ok((n, from)) => {
-                        if tx.send((buf[..n].to_vec(), from.ip())).await.is_err() {
-                            break; // actor gone
-                        }
-                    }
-                    Err(e) => {
-                        log::debug!("discovery recv error: {e}");
-                        break;
-                    }
-                }
-            }
-        });
+        readers.spawn(read_datagrams(sock, tx));
     }
     drop(dgram_tx); // only the reader tasks keep the sender alive
 
     // No perpetual scan: discovery starts passive. Active probes are on-demand,
     // driven by `want_rx` (find/scan, or a device that failed to dial), and
     // batch-coalesced below — one probe round per drained burst (single-flight).
-    settle(&mut fsm, &sinks).await;
+    settle(&mut fsm, &mut prober, &sinks).await;
 
     let mut warned_drop = false;
     let mut receiving = true;
@@ -778,11 +902,12 @@ async fn run(
                 }
             },
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(TokioInstant::now)), if deadline.is_some() => {
+                prober.refresh(&mut fsm);
                 fsm.handle_timeout(now_since(base), &mut rng);
             }
         }
 
-        settle(&mut fsm, &sinks).await;
+        settle(&mut fsm, &mut prober, &sinks).await;
     }
 }
 
@@ -792,17 +917,8 @@ async fn run(
 /// tick that wakes a registered device at the address discovery already holds for
 /// it (①). Both wakes are O(1) targeted `try_send`s — never blocking, never a
 /// broadcast fan-out.
-async fn settle(fsm: &mut DiscoveryFsm, sinks: &Sinks) {
-    while let Some((bytes, port, source)) = fsm.poll_transmit() {
-        let dst = SocketAddr::from((Ipv4Addr::BROADCAST, port));
-        // Send from the tagged source's socket; fall back to the default one.
-        let sock = source
-            .and_then(|s| sinks.send_socks.get(&s))
-            .unwrap_or(&sinks.default_send);
-        if let Err(e) = sock.send_to(&bytes, dst).await {
-            log::debug!("discovery probe send to {dst} failed: {e}");
-        }
-    }
+async fn settle(fsm: &mut DiscoveryFsm, prober: &mut Prober, sinks: &Sinks) {
+    prober.send_queued(fsm).await;
     while let Some(ev) = fsm.poll_event() {
         match ev {
             Event::Found(info) => {
@@ -907,13 +1023,123 @@ mod tests {
     fn sinks() -> Sinks {
         let (found_tx, _) = broadcast::channel(8);
         Sinks {
-            default_send: bind_send_from(Ipv4Addr::LOCALHOST).unwrap(),
-            send_socks: BTreeMap::new(),
             found_tx,
             known: Arc::new(Mutex::new(BTreeMap::new())),
             max_known: 8,
             routes: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    fn prober() -> Prober {
+        Prober {
+            default_send: bind_send_from(Ipv4Addr::LOCALHOST).unwrap(),
+            by_source: BTreeMap::new(),
+            sources: Vec::new(),
+            detect: None,
+            send_failing: false,
+        }
+    }
+
+    /// Run one probe round and return the source each v3.5 probe is tagged with.
+    fn round_sources(p: &mut Prober, fsm: &mut DiscoveryFsm) -> Vec<Option<Ipv4Addr>> {
+        let mut rng = rand::make_rng::<StdRng>();
+        let t0 = CoreInstant::from_millis(0);
+        fsm.handle_input(Input::StartScan, t0, &mut rng);
+        p.refresh(fsm);
+        fsm.handle_timeout(t0, &mut rng);
+        std::iter::from_fn(|| fsm.poll_transmit())
+            .filter(|(_, port, _)| *port == 7000)
+            .map(|(_, _, source)| source)
+            .collect()
+    }
+
+    /// A host that starts before its network, then moves to another address, is
+    /// probed from where it is now, not from where it was at build time.
+    #[tokio::test]
+    async fn auto_detected_sources_follow_the_host() {
+        let (a, b) = (Ipv4Addr::LOCALHOST, Ipv4Addr::new(127, 0, 0, 2));
+        let host = Arc::new(Mutex::new(Vec::new()));
+        let view = host.clone();
+        let mut p = prober();
+        p.detect = Some(Box::new(move || lock(&view).clone()));
+        let mut fsm = DiscoveryFsm::new(config());
+
+        assert_eq!(round_sources(&mut p, &mut fsm), [None], "no network yet");
+        *lock(&host) = vec![a];
+        assert_eq!(round_sources(&mut p, &mut fsm), [Some(a)]);
+        *lock(&host) = vec![b];
+        assert_eq!(round_sources(&mut p, &mut fsm), [Some(b)]);
+        assert_eq!(p.by_source.keys().collect::<Vec<_>>(), [&b]);
+    }
+
+    #[test]
+    fn every_lan_is_probed_once_with_the_routed_address_first() {
+        let ip = |a, b, c, d| Ipv4Addr::new(a, b, c, d);
+        let m24 = ip(255, 255, 255, 0);
+        let ifaces = [
+            (ip(127, 0, 0, 1), ip(255, 0, 0, 0)),
+            (ip(10, 0, 5, 2), m24),     // a second LAN
+            (ip(192, 168, 1, 10), m24), // same LAN as the routed address
+            (ip(192, 168, 1, 20), m24), // the routed address
+        ];
+        assert_eq!(
+            select_sources(Some(ip(192, 168, 1, 20)), ifaces),
+            [ip(192, 168, 1, 20), ip(10, 0, 5, 2)]
+        );
+        // No default route: each LAN is still covered.
+        assert_eq!(
+            select_sources(None, ifaces),
+            [ip(10, 0, 5, 2), ip(192, 168, 1, 10)]
+        );
+        // The routed address counts even if its interface was not listed.
+        assert_eq!(
+            select_sources(Some(ip(172, 17, 0, 2)), []),
+            [ip(172, 17, 0, 2)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_round_that_sends_nothing_is_noticed_and_recovers() {
+        let mut p = prober();
+        let mut fsm = DiscoveryFsm::new(config());
+        let mut rng = rand::make_rng::<StdRng>();
+        let t0 = CoreInstant::from_millis(0);
+        // Without SO_BROADCAST the OS refuses a broadcast destination.
+        p.default_send = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        fsm.handle_input(Input::StartScan, t0, &mut rng);
+        fsm.handle_timeout(t0, &mut rng);
+        p.send_queued(&mut fsm).await;
+        assert!(p.send_failing);
+        p.send_queued(&mut fsm).await;
+        assert!(p.send_failing, "an empty queue is not a recovery");
+        p.default_send.set_broadcast(true).unwrap();
+        fsm.handle_input(Input::StartScan, t0, &mut rng);
+        fsm.handle_timeout(t0, &mut rng);
+        p.send_queued(&mut fsm).await;
+        assert!(!p.send_failing);
+    }
+
+    /// A receive error must not leave the port deaf. The error is a real one: an
+    /// ICMP port-unreachable, which Linux reports on a connected UDP socket.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_receive_error_does_not_stop_the_reader() {
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let peer = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let peer_addr = peer.local_addr().unwrap();
+        drop(peer);
+        sock.connect(peer_addr).await.unwrap();
+        sock.send(b"nobody listens").await.unwrap(); // leaves ECONNREFUSED pending
+        let peer = std::net::UdpSocket::bind(peer_addr).unwrap();
+        peer.send_to(b"after the error", addr).unwrap();
+
+        let (tx, mut rx) = mpsc::channel(1);
+        let reader = tokio::spawn(read_datagrams(sock, tx));
+        let got = tokio::time::timeout(StdDuration::from_secs(5), rx.recv()).await;
+        let (data, _) = got.expect("reader is alive").expect("reader did not exit");
+        assert_eq!(data, b"after the error");
+        reader.abort();
     }
 
     #[tokio::test]
@@ -935,7 +1161,15 @@ mod tests {
         let (want_tx, want_rx) = mpsc::channel(1);
         drop(want_tx);
         // No readers closes the datagram input as well.
-        let driver = run(config(), Vec::new(), false, ctrl_rx, want_rx, sinks());
+        let driver = run(
+            config(),
+            Vec::new(),
+            false,
+            ctrl_rx,
+            want_rx,
+            prober(),
+            sinks(),
+        );
         tokio::pin!(driver);
         assert!(driver.as_mut().poll(&mut cx).is_pending());
         assert_eq!(count.0.load(Ordering::Relaxed), 0);
@@ -968,7 +1202,7 @@ mod tests {
         assert!(matches!(fsm.poll_event(), Some(Event::Found(_))));
         let before = StdInstant::now();
         fsm.handle_input(input(), CoreInstant::from_millis(1), &mut rng);
-        settle(&mut fsm, &sinks).await;
+        settle(&mut fsm, &mut prober(), &sinks).await;
         assert!(lock(&sinks.known)["live"].1 >= before);
         remember(&sinks.known, &self::info("new"), 2);
         assert!(lock(&sinks.known).contains_key("live"));
@@ -1019,7 +1253,16 @@ mod tests {
         let (ctrl_tx, ctrl_rx) = mpsc::channel(1);
         let (_want_tx, want_rx) = mpsc::channel(1);
         ctrl_tx.send(Ctrl::Close).await.unwrap();
-        run(config(), vec![sock], false, ctrl_rx, want_rx, sinks()).await;
+        run(
+            config(),
+            vec![sock],
+            false,
+            ctrl_rx,
+            want_rx,
+            prober(),
+            sinks(),
+        )
+        .await;
         let _rebound = std::net::UdpSocket::bind(addr).unwrap();
     }
 
