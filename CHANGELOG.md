@@ -6,6 +6,8 @@ each tag are the matching `## [version]` section extracted from here.
 
 ## [Unreleased]
 
+## [0.4.8-rc.3] — 2026-12-27
+
 ### Fixed
 
 - A v3.4/v3.5 device back from a long outage could wait about a minute after one
