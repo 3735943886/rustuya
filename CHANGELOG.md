@@ -6,6 +6,14 @@ each tag are the matching `## [version]` section extracted from here.
 
 ## [Unreleased]
 
+### Fixed
+
+- A v3.4/v3.5 device back from a long outage could wait about a minute after one
+  failed handshake, because the dials that failed while it was off had already
+  grown the backoff. Failed handshakes now back off on their own count, starting
+  at the base delay; a device that keeps rejecting them still escalates to the
+  maximum.
+
 ## [0.4.8-rc.2] — 2026-12-27
 
 ### Added

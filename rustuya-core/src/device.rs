@@ -189,10 +189,13 @@ pub struct Device {
     session_key: Option<Zeroizing<Vec<u8>>>,
     handshake: Option<Handshake>,
     seqno: u32,
-    /// Consecutive failed/lost connections; reset to 0 on reaching `Connected`.
+    /// Consecutive failed dials/lost links; reset to 0 on reaching `Connected`.
     attempt: u32,
     /// The last connection ended during the session-key handshake.
     handshake_failed: bool,
+    /// Failed handshakes since the last `Connected`. Counted apart from `attempt`,
+    /// which may have grown while the device was merely off.
+    handshake_failures: u32,
     /// When to redial while in `Backoff`.
     deadline: Option<Instant>,
     /// When to send the next keepalive `HeartBeat` while `Connected`.
@@ -219,6 +222,7 @@ impl Device {
             seqno: 1,
             attempt: 0,
             handshake_failed: false,
+            handshake_failures: 0,
             deadline: None,
             next_heartbeat: None,
             idle_deadline: None,
@@ -568,36 +572,37 @@ impl Device {
     /// Leaving a live (Handshaking/Connected) state: surface Disconnected, clear
     /// session state, and re-arm backoff (or go terminal).
     fn disconnect(&mut self, now: Instant, rng: &mut impl Rng) {
-        let handshake_failed = self.state == State::Handshaking;
-        self.session_key = None;
-        self.handshake = None;
         self.events.push_back(Event::Disconnected);
         self.arm_backoff(now, rng);
-        self.handshake_failed = handshake_failed;
     }
 
     /// Compute the next redial deadline (or go terminal if `!auto_reconnect`).
     fn arm_backoff(&mut self, now: Instant, rng: &mut impl Rng) {
         self.session_key = None;
         self.handshake = None;
-        self.handshake_failed = false; // `disconnect` re-sets it when it applies
+        self.handshake_failed = self.state == State::Handshaking;
         self.next_heartbeat = None; // no keepalive/liveness timing while down
         self.idle_deadline = None;
         self.handshake_deadline = None;
         self.rx.clear(); // any buffered bytes belong to the dead connection
         if self.cfg.auto_reconnect {
+            let failures = if self.handshake_failed {
+                &mut self.handshake_failures
+            } else {
+                &mut self.attempt
+            };
             let backoff = &self.cfg.backoff;
             if backoff.max != Duration::ZERO
-                && backoff.capped_delay(self.attempt) == backoff.max
-                && (self.attempt == 0 || backoff.capped_delay(self.attempt - 1) < backoff.max)
+                && backoff.capped_delay(*failures) == backoff.max
+                && (*failures == 0 || backoff.capped_delay(*failures - 1) < backoff.max)
             {
                 self.events.push_back(Event::ReconnectBackoffCapped {
                     max: backoff.max,
-                    failures: self.attempt.saturating_add(1),
+                    failures: failures.saturating_add(1),
                 });
             }
-            let delay = backoff.delay(self.attempt, rng);
-            self.attempt = self.attempt.saturating_add(1);
+            let delay = backoff.delay(*failures, rng);
+            *failures = failures.saturating_add(1);
             self.deadline = Some(now.saturating_add(delay));
             self.state = State::Backoff;
         } else {
@@ -608,7 +613,8 @@ impl Device {
 
     fn reach_connected(&mut self, now: Instant) {
         self.state = State::Connected;
-        self.attempt = 0; // a good connection resets the backoff curve
+        self.attempt = 0; // a good connection resets both backoff curves
+        self.handshake_failures = 0;
         self.deadline = None;
         self.handshake_deadline = None;
         self.next_heartbeat = self.cfg.heartbeat.map(|iv| now + iv);
@@ -1195,6 +1201,39 @@ mod tests {
         dev.handle_input(Input::Connected, T0, &mut rng);
         dev.handle_input(Input::Closed, T0, &mut rng);
         assert!(!dev.is_backing_off_failed_handshake());
+    }
+
+    /// A device back from a long outage may fail its first handshake while still
+    /// booting. The dials that failed while it was off must not make it wait out a
+    /// fully grown backoff; failing handshakes escalate among themselves.
+    #[test]
+    fn handshake_backoff_does_not_inherit_the_dial_failures_before_it() {
+        let backoff = Backoff {
+            base: Duration::from_secs(1),
+            max: Duration::from_secs(60),
+            jitter: Duration::ZERO,
+        };
+        let mut rng = SeededRng(1);
+        let mut dev = Device::new(cfg_with(Version::V3_4, true, backoff));
+        let wait = |dev: &Device| dev.poll_timeout().unwrap().saturating_duration_since(T0);
+        for _ in 0..10 {
+            dev.handle_input(Input::ConnectFailed, T0, &mut rng);
+            dev.handle_input(Input::ConnectNow { version: None }, T0, &mut rng);
+        }
+
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            dev.handle_input(Input::Connected, T0, &mut rng);
+            dev.handle_input(Input::Closed, T0, &mut rng);
+            assert!(dev.is_backing_off_failed_handshake());
+            waits.push(wait(&dev).as_millis() / 1000);
+            dev.handle_input(Input::ConnectNow { version: None }, T0, &mut rng);
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
+
+        // Unreachable again: the dial curve is where it was, not restarted.
+        dev.handle_input(Input::ConnectFailed, T0, &mut rng);
+        assert_eq!(wait(&dev), Duration::from_secs(60));
     }
 
     #[test]
