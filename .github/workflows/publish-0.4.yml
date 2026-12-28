@@ -160,7 +160,7 @@ jobs:
             exit 1
           fi
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           body_path: RELEASE_NOTES.md
           # SemVer pre-releases all contain a `-` (e.g. 0.4.0-beta.1, 0.4.0-rc.1).
